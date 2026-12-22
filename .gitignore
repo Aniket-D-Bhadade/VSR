@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data
+data/raw/*
+data/interim/*
+data/processed/*
+
+# Model weights
+models/*
+*.pth
+*.pt
+*.h5
+*.onnx
+
+# Outputs
+outputs/logs/*
+outputs/predictions/*
+
+# OS / IDE
+.DS_Store
+.vscode/
