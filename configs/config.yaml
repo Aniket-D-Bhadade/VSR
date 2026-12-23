@@ -1,0 +1,61 @@
+# The single control panel. Relative paths are resolved from the project root.
+paths:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  manifest: data/processed/manifest.json
+  models_dir: models
+  best_model: models/best_model.pt
+  last_model: models/last_model.pt      # for resuming after a Colab disconnect
+  overfit_model: models/overfit.pt
+  face_landmarker: models/face_landmarker.task
+  face_landmarker_url: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+  logs_dir: outputs/logs
+  predictions_dir: outputs/predictions
+
+video:
+  fps: 25
+  num_frames: 75
+  crop_width: 140
+  crop_height: 46
+  crop_scale: 2.0            # crop width = mouth width x this
+  smooth_window: 5           # frames averaged to stop the box jittering
+  min_detect_ratio: 0.8      # skip clips where the face is found less often
+
+vocab:
+  characters: "abcdefghijklmnopqrstuvwxyz "   # ids 1..27, id 0 = CTC blank
+  num_classes: 28
+
+data:
+  speakers: [s1]             # e.g. [s1, s2]
+  split_mode: random         # random (same speakers) | speaker (unseen speakers)
+  val_fraction: 0.1          # used when split_mode = random
+  test_fraction: 0.1
+  val_speakers: []           # used when split_mode = speaker
+  test_speakers: []
+  flip_prob: 0.5
+
+model:
+  conv_channels: [32, 64, 96]
+  rnn_type: gru              # gru | lstm
+  rnn_hidden: 256
+  rnn_layers: 2
+  dropout: 0.5
+
+train:
+  device: auto               # auto | cuda | cpu
+  seed: 42
+  batch_size: 8              # use 4 if the RTX 3050 runs out of memory
+  num_workers: 2
+  epochs: 100
+  learning_rate: 0.0001
+  grad_clip: 5.0
+  amp: true                  # mixed precision: less VRAM, faster
+
+overfit:                     # sanity check: can the model memorise a few clips?
+  num_clips: 8
+  epochs: 500
+  learning_rate: 0.0003
+
+inference:
+  stride_seconds: 1.0        # webcam: how often to re-caption the last 3 s
+  camera_index: 0
