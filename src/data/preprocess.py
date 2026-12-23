@@ -13,6 +13,9 @@ import numpy as np
 from tqdm import tqdm
 
 from src.utils.config import load_config
+import os
+os.environ.setdefault("CPUPROFILE_FREQUENCY", "0")
+
 
 # Face Mesh landmark ids around the outer lip
 LIP_IDS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375,
@@ -103,15 +106,19 @@ def parse_align(path):
     words = [line.split()[2] for line in path.read_text().splitlines() if line.strip()]
     return " ".join(w for w in words if w not in ("sil", "sp"))
 
-
 def index_files(raw_dir, suffix):
     """{(speaker, clip_id): path}, whatever folder layout the zips produced."""
     found = {}
     for path in raw_dir.rglob(f"*{suffix}"):
-        speakers = [p for p in path.relative_to(raw_dir).parts if re.fullmatch(r"s\d+", p)]
+        speakers = [
+            m.group(1)
+            for p in path.relative_to(raw_dir).parts
+            if (m := re.fullmatch(r"(s\d+)(?:_processed)?", p))
+        ]
         if speakers:
             found[(speakers[-1], path.stem)] = path
     return found
+
 
 
 def main():
