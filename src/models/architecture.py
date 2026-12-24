@@ -1,43 +1,85 @@
-"""LipNet-style network: 3D-CNN -> bidirectional RNN -> per-frame character scores."""
+"""LipNet-style 3D-CNN + BiGRU model (src/models/architecture.py)."""
+import torch
 import torch.nn as nn
 
 
-def conv_block(c_in, c_out, kernel, stride, padding, dropout):
+def _conv_block(
+    in_ch: int,
+    out_ch: int,
+    kernel: tuple[int, int, int],
+    stride: tuple[int, int, int],
+    padding: tuple[int, int, int],
+    dropout: float,
+) -> nn.Sequential:
+    """Conv3d -> BatchNorm -> ReLU -> spatial-only pool -> channel dropout."""
     return nn.Sequential(
-        nn.Conv3d(c_in, c_out, kernel, stride, padding),   # learns shape + motion
-        nn.BatchNorm3d(c_out),                             # keeps activations well scaled
+        # BatchNorm has its own bias, so the convolution does not need one
+        nn.Conv3d(in_ch, out_ch, kernel, stride, padding, bias=False),
+        nn.BatchNorm3d(out_ch),
         nn.ReLU(inplace=True),
-        nn.MaxPool3d((1, 2, 2)),                           # halve H and W, keep time
+        nn.MaxPool3d(kernel_size=(1, 2, 2)),
         nn.Dropout3d(dropout),
     )
 
 
 class LipNet(nn.Module):
-    def __init__(self, cfg):
-        super().__init__()
-        m, v = cfg["model"], cfg["video"]
-        c1, c2, c3 = m["conv_channels"]
-        p = m["dropout"]
-        # Tuples are (time, height, width). Shapes shown for a 46x140 input.
-        self.cnn = nn.Sequential(
-            conv_block(1, c1, (3, 5, 5), (1, 2, 2), (1, 2, 2), p),   # -> (32, 75, 11, 35)
-            conv_block(c1, c2, (3, 5, 5), 1, (1, 2, 2), p),          # -> (64, 75,  5, 17)
-            conv_block(c2, c3, (3, 3, 3), 1, 1, p),                  # -> (96, 75,  2,  8)
-        )
-        # Work out the CNN output size, so changing crop size in config still works
-        h, w = (v["crop_height"] + 1) // 2, (v["crop_width"] + 1) // 2   # stride-2 conv
-        for _ in range(3):                                              # three poolings
-            h, w = h // 2, w // 2
-        rnn_cls = {"gru": nn.GRU, "lstm": nn.LSTM}[m["rnn_type"]]
-        self.rnn = rnn_cls(c3 * h * w, m["rnn_hidden"], m["rnn_layers"],
-                           batch_first=True, bidirectional=True,
-                           dropout=p if m["rnn_layers"] > 1 else 0.0)
-        self.dropout = nn.Dropout(p)
-        self.classifier = nn.Linear(2 * m["rnn_hidden"], cfg["vocab"]["num_classes"])
+    """Maps lip clips (B, 1, T, H, W) to per-frame logits (B, T, num_classes).
 
-    def forward(self, x):                        # (B, 1, 75, 46, 140)
-        x = self.cnn(x)                          # (B, 96, 75, 2, 8)
-        x = x.permute(0, 2, 1, 3, 4)             # (B, 75, 96, 2, 8)  time comes second
-        x = x.flatten(start_dim=2)               # (B, 75, 1536)      one vector per frame
-        x, _ = self.rnn(x)                       # (B, 75, 512)       forward + backward
-        return self.classifier(self.dropout(x))  # (B, 75, 28)        raw scores (logits)
+    No layer changes the time dimension, so T in equals T out.
+    """
+
+    def __init__(
+        self,
+        num_classes: int = 28,
+        hidden_size: int = 256,
+        dropout: float = 0.3,
+        cnn_channels: tuple[int, int, int] = (32, 64, 96),
+        img_size: tuple[int, int] = (46, 140),
+    ):
+        super().__init__()
+        c1, c2, c3 = cnn_channels
+
+        self.conv = nn.Sequential(
+            _conv_block(1, c1, (3, 5, 5), (1, 2, 2), (1, 2, 2), dropout),
+            _conv_block(c1, c2, (3, 5, 5), (1, 1, 1), (1, 2, 2), dropout),
+            _conv_block(c2, c3, (3, 3, 3), (1, 1, 1), (1, 1, 1), dropout),
+        )
+
+        # Per-frame feature size. Only block 1 strides; each block then halves H and W.
+        h, w = img_size
+        h, w = (h + 1) // 2, (w + 1) // 2
+        for _ in range(3):
+            h, w = h // 2, w // 2
+        if h < 1 or w < 1:
+            raise ValueError(f"img_size {img_size} is too small for this network")
+
+        self.gru = nn.GRU(
+            input_size=c3 * h * w,
+            hidden_size=hidden_size,
+            num_layers=2,
+            batch_first=True,
+            bidirectional=True,
+            dropout=dropout,  # applied between the two GRU layers
+        )
+        self.dropout = nn.Dropout(dropout)
+        self.fc = nn.Linear(hidden_size * 2, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.conv(x)                   # (B, C, T, H', W')
+        x = x.transpose(1, 2).flatten(2)   # (B, T, C * H' * W')
+        x, _ = self.gru(x)                 # (B, T, 2 * hidden)
+        return self.fc(self.dropout(x))    # (B, T, num_classes)
+
+
+def build_model(cfg: dict) -> LipNet:
+    """Instantiate LipNet from the loaded config.yaml dictionary."""
+    model_cfg = cfg.get("model", {})
+    data_cfg = cfg.get("data", {})
+
+    return LipNet(
+        num_classes=len(cfg["vocab"]["characters"]) + 1,  # +1 for CTC blank
+        hidden_size=model_cfg.get("hidden_size", 256),
+        dropout=model_cfg.get("dropout", 0.3),
+        cnn_channels=tuple(model_cfg.get("cnn_channels", (32, 64, 96))),
+        img_size=(data_cfg.get("img_height", 46), data_cfg.get("img_width", 140)),
+    )
