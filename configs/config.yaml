@@ -25,13 +25,14 @@ vocab:
   characters: "abcdefghijklmnopqrstuvwxyz "   # ids 1..27, id 0 = CTC blank
   num_classes: 28
 
+  
 data:
-  speakers: [s1]             # e.g. [s1, s2]
-  split_mode: random         # random (same speakers) | speaker (unseen speakers)
+  speakers: [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33, s34]
+  split_mode: speaker        # random (same speakers) | speaker (unseen speakers)
   val_fraction: 0.1          # used when split_mode = random
   test_fraction: 0.1
-  val_speakers: []           # used when split_mode = speaker
-  test_speakers: []
+  val_speakers: [s30, s31]   # used when split_mode = speaker
+  test_speakers: [s32, s33, s34]
   flip_prob: 0.5
 
 model:
