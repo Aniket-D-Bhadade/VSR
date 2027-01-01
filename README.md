@@ -1,91 +1,234 @@
-# SilentSense: Visual Speech Recognition (VSR) & Automated Lip Reading
+# SilentSense — Visual Speech Recognition (Automated Lip Reading)
 
-> **Motto:** *"Hear with your eyes — turning silent lip movements into accurate, time-synced captions."*
+**SilentSense** is an end-to-end Visual Speech Recognition (VSR) system built with PyTorch, OpenCV, and MediaPipe. It reads silent lip movements from 3-second mouth-crop sequences (75 frames at 25 FPS) and decodes spoken phrases using a **3D-CNN + Bidirectional GRU (`LipNet`)** trained with **CTC loss** on the speaker-disjoint **GRID Audio-Visual Speech Corpus**.
 
----
-
-## 1. Project Overview
-**SilentSense** is an end-to-end **Video-to-Text** deep learning system that predicts spoken words solely from silent video of a speaker's lip movements—with **no audio input**. By combining classical Computer Vision (**OpenCV**) with spatio-temporal deep learning (**3D-CNN + Bi-LSTM + CTC Loss**), this project demonstrates how modern AI models understand visual speech, align sequences without frame-level timestamps, and generate real-time subtitles.
-
-### 🎯 The Final Product
-The finished application will function as an **AI Lip-Reading & Dubbing Helper** capable of:
-1. **Real-Time Webcam Captioning:** Detecting a speaker's mouth live, drawing a tracking overlay, and displaying predicted captions at the bottom of the video feed.
-2. **Offline Video-to-Subtitle Export:** Processing silent `.mp4` / `.mpg` video clips and exporting timestamped **`.srt` subtitle files** ready to plug into dubbing, editing, or accessibility workflows.
+Designed and trained locally on a **4 GB VRAM laptop GPU (NVIDIA GeForce RTX 3050)** under Arch Linux using mixed precision (AMP) and CPU-side CTC sequence lengths.
 
 ---
 
-## 2. What We Are Building (Scope & Phases)
-Full open-vocabulary lip reading from random videos is extremely challenging due to *homophenes* (sounds like `p`, `b`, and `m` look nearly identical on the lips). To keep this project **achievable, educational, and portfolio-ready**, development is split into structured phases:
+## Key Highlights
 
-* **Phase 1 — Closed-Vocabulary Core (GRID Corpus):**
-  Build and train a LipNet-style architecture on the structured **GRID Corpus** (34 speakers, 6-word sentences such as *"bin blue at f two now"*). Verify end-to-end learning with low Character Error Rate (CER) and Word Error Rate (WER).
-* **Phase 2 — OpenCV Real-Time Overlay & Inference:**
-  Deploy the trained `.pt` weights locally for smooth live webcam and video file inference with bounding-box stabilization, FPS counter, and subtitle rendering via `cv2.putText`.
-* **Phase 3 — Dubbing Workflow Extension:**
-  Add automatic `.srt` subtitle file generation with timestamps and explore lightweight post-processing (language model correction) to fix minor spelling or homophene errors.
+- **Peak validation accuracy (Epoch 21, `models/best.pt`):** `CER = 0.062` (6.2%), `WER = 0.157` (15.7%), `val_loss = 0.2394` on unseen speakers (`s30`, `s31`) using greedy decoding (no language model).
+- **Compact model & footprint:** `4,274,940` parameters, `~465 MB` steady-state training VRAM (`~738 MB` peak), `~275s` (~4.6 min) per epoch on an RTX 3050 (4 GB).
+- **Real-time webcam inference:** `src/inference/live_cam.py` runs MediaPipe `FaceLandmarker` mouth cropping, FPS/length resampling, and GPU inference in **~8 ms per clip** (after initial CUDA warmup) with both on-screen HUD captions and timestamped terminal logs.
 
 ---
 
-## 3. System Architecture
-Every silent video clip passes through a **4-stage pipeline**:
-
-1. **The "Eyes" — Lip ROI Extraction (`OpenCV` + `MediaPipe Face Mesh`)**
-   * Reads video frames and detects facial/mouth landmarks.
-   * Crops, aligns, and stabilizes a fixed-size grayscale bounding box around the lips (e.g., `140 × 46` pixels) to remove head-movement and background noise.
-   * Outputs a normalized spatio-temporal tensor: `(Batch, 1, 75 frames, 46 H, 140 W)`.
-
-2. **The "Motion Detector" — Spatio-Temporal Feature Extractor (`3D-CNN`)**
-   * Standard 2D convolutions only capture static shapes; **3D Convolutions (`Conv3d`)** slide across **height, width, and time** simultaneously.
-   * Captures lip transitions (e.g., closed → open → rounded) and compresses each frame into a rich feature vector.
-
-3. **The "Context Reader" — Sequence Modeling (`Bidirectional LSTM / GRU`)**
-   * Reads the sequence of 75 motion vectors both **forward** (past → future) and **backward** (future → past).
-   * Uses surrounding sentence rhythm and context to resolve visually ambiguous sounds (*homophenes*).
-
-4. **The "Translator" — Alignment & Decoding (`CTC Loss`)**
-   * Outputs per-frame character probabilities (`a–z`, `space`, and `blank`).
-   * **Connectionist Temporal Classification (CTC)** removes the need for manual millisecond-level labels, automatically collapsing repeated characters and blanks into clean text:
-     * *Raw output:* `b - b - i - n - - b - l - u - e`
-     * *Decoded caption:* `"bin blue"`
-
----
-
-## 4. Project Directory Structure
+## Project Structure
 
 ```text
-silent-sense-vsr/
+VSR/
 ├── configs/
-│   └── config.yaml              # Hyperparameters (batch_size, lr, epochs, crop size, paths)
-├── data/                        # Ignored in Git (.gitignore)
-│   ├── raw/                     # Original untouched dataset (e.g., GRID videos)
-│   ├── processed/               # Cropped 140x46 lip ROI tensors & train/val splits
-│   └── interim/                 # Temporary preprocessing artifacts
-├── models/                      # Saved checkpoints & exported weights (.pt / .onnx)
-│   └── best_model.pt
+│   └── config.yaml                 # Training, data, and model configuration
+├── data/                           # Preprocessed .npy clips and manifest.json
+├── models/
+│   ├── best.pt                     # Best validation checkpoint (Epoch 21)
+│   └── face_landmarker.task        # MediaPipe Face Landmarker model
 ├── notebooks/
-│   ├── 01_eda.ipynb             # Dataset exploration & sample lip-crop visualization
-│   └── 02_prototype.ipynb       # Quick experiments before moving code to src/
-├── src/                         # Modular, production-style Python source code
-│   ├── __init__.py
-│   ├── data/
-│   │   ├── preprocess.py        # OpenCV + MediaPipe lip cropping pipeline
-│   │   └── dataset.py           # PyTorch Dataset & DataLoader
-│   ├── models/
-│   │   └── architecture.py      # 3D-CNN + Bi-LSTM network definition
-│   ├── training/
-│   │   ├── train.py             # Training & validation loop + checkpoint saving
-│   │   ├── loss.py              # CTC Loss wrapper
-│   │   └── evaluate.py          # CER, WER & greedy/beam decoding metrics
-│   ├── inference/
-│   │   └── predict.py           # Live webcam / video inference + .srt export
-│   └── utils/
-│       ├── config.py            # YAML config loader
-│       └── logger.py            # Logging / TensorBoard utilities
+│   ├── 01_eda.ipynb                # Dataset exploration
+│   └── ...                         # Prototyping notebook
 ├── outputs/
-│   ├── logs/                    # Training curves & TensorBoard logs
-│   └── predictions/             # Output captioned videos & generated .srt files
-├── tests/
-│   └── test_model_shape.py      # Tensor shape sanity checks
-├── .gitignore
-├── pyproject.toml               # Dependencies (managed via uv)
+│   └── logs/
+│       └── full_grid_v1/
+│           ├── metrics.csv         # Per-epoch loss, CER, WER, LR, timing, VRAM
+│           ├── predictions.jsonl   # Logged validation sample transcripts
+│           └── curves.png          # 3-panel training curve plot
+├── src/
+│   ├── data/
+│   │   ├── dataset.py              # Dataset loader and manifest splitting
+│   │   └── preprocess.py           # MediaPipe mouth-crop extraction pipeline
+│   ├── inference/
+│   │   ├── live_cam.py             # Real-time webcam VSR (record & continuous)
+│   │   └── predict.py              # Placeholder for standalone file inference
+│   ├── models/
+│   │   └── architecture.py         # LipNet 3D-CNN + Bi-GRU & build_model(cfg)
+│   ├── training/
+│   │   ├── evaluate.py             # Evaluation script for held-out test set
+│   │   ├── loss.py                 # CTC loss, text/ID helpers, greedy_decode
+│   │   ├── plot_logs.py            # Headless matplotlib curve generator
+│   │   └── train.py                # AMP training loop, checkpointing, logging
+│   └── utils/
+│       ├── config.py               # YAML config loader
+│       └── logger.py               # Logging utilities
+├── tests/                          # Model unit tests
+├── gpu_log.csv                     # GPU telemetry log
+├── pyproject.toml
 └── README.md
+```
+
+---
+
+## Dataset — GRID Audio-Visual Speech Corpus
+
+All 33 available speakers (`s1`–`s34`, excluding `s21`) are preprocessed into grayscale mouth-crop NumPy arrays (`uint8`, shape `75 × 46 × 140`, ~15 GB total) and indexed via `manifest.json`.
+
+### Speaker-Disjoint Split
+
+| Split | Speakers | Clips | Status |
+| :--- | :--- | :---: | :--- |
+| **Train** | 28 speakers | 27,980 | Used for training |
+| **Validation** | `s30`, `s31` | 2,000 | Used for checkpoint selection (`models/best.pt`) |
+| **Test** | `s32`, `s33`, `s34` | 3,000 | Untouched held-out benchmark (evaluation pending) |
+| **Total** | 33 speakers | **32,980** | Verified in `manifest.json` |
+
+### GRID Grammar (51 Unique Words)
+
+Every GRID utterance follows a fixed 6-slot template:
+
+| Slot | Allowed Words |
+| :--- | :--- |
+| **1. Command** | `bin`, `lay`, `place`, `set` |
+| **2. Color** | `blue`, `green`, `red`, `white` |
+| **3. Preposition** | `at`, `by`, `in`, `with` |
+| **4. Letter** | `a`–`z` *(excluding `w`)* |
+| **5. Digit** | `zero`–`nine` |
+| **6. Adverb** | `again`, `now`, `please`, `soon` |
+
+---
+
+## Architecture & Training Setup
+
+- **Model (`src/models/architecture.py`):** `LipNet` (`build_model(cfg)`) — 3D-CNN visual frontend + 2-layer Bidirectional GRU sequence encoder (`4,274,940` parameters).
+- **Output vocabulary (28 CTC classes):** `blank=0` + 27 characters (`'abcdefghijklmnopqrstuvwxyz '`).
+- **Loss & Decoding (`src/training/loss.py`):** `nn.CTCLoss` (`build_ctc_loss()`) with CPU-side sequence lengths and greedy character decoding (`greedy_decode(logits, characters)`).
+- **Precision & Memory:** PyTorch Automatic Mixed Precision (`AMP`) on CUDA (`~465 MB` steady-state VRAM; `~738 MB` peak), gradient accumulation `accum=1`.
+- **Training Schedule (`full_grid_v1`):**
+  - **Epochs 1–20:** Learning rate `1.0e-4` (reached `CER=0.0679`, `WER=0.1696`, `val_loss=0.2602` at Epoch 19 before spiking at Epoch 20).
+  - **Epochs 20–28 (resumed from `models/best.pt`):** Learning rate dropped to `3.0e-5`, immediately stabilizing validation loss and reaching the overall peak at **Epoch 21**.
+
+---
+
+## Training Results (`full_grid_v1`)
+
+![Training Curves](outputs/logs/full_grid_v1/curves.png)
+
+### Key Milestones
+
+| Epoch | LR | Train Loss | Val Loss | CER | WER | Time (s) | VRAM (MB) | Notes |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| 1 | `1.00e-04` | `1.9428` | `1.4121` | `0.5692` | `0.9867` | 272.4 | 688.4 | Initial epoch |
+| 5 | `1.00e-04` | `0.6058` | `0.5339` | `0.1858` | `0.4188` | 273.9 | 465.5 | Rapid convergence |
+| 10 | `1.00e-04` | `0.2785` | `0.3080` | `0.1003` | `0.2681` | 274.4 | 465.5 | Passed 10% CER |
+| 14 | `1.00e-04` | `0.1888` | `0.2538` | `0.0779` | `0.2056` | 273.0 | 465.5 | Pre-resume val loss low |
+| 19 | `1.00e-04` | `0.1301` | `0.2602` | `0.0679` | `0.1696` | 271.6 | 465.5 | Best at `1e-4` |
+| 20 *(old)* | `1.00e-04` | `0.1229` | `0.3194` | `0.0748` | `0.1733` | 271.9 | 465.5 | LR overshoot spike |
+| 20 *(resumed)* | `3.00e-05` | `0.1061` | `0.2672` | `0.067` | `0.167` | 276.4 | 738.0 | Stabilized after LR drop |
+| **21** | **`3.00e-05`** | **`0.0992`** | **`0.2394`** | **`0.062`** | **`0.157`** | **275.2** | **465.0** | **Best (`models/best.pt`)** |
+| 25 | `3.00e-05` | `0.0825` | `0.2662` | `0.063` | `0.156` | 275.2 | 465.0 | Lowest single-epoch WER |
+| 28 | `3.00e-05` | `0.0712` | `0.3067` | `0.069` | `0.163` | 271.9 | 465.0 | Mild overfitting; stopped |
+
+### Observations
+
+- **Validation sample (`full_grid_v1`, Epoch 21):**
+  - `ref : 'bin blue at c three now'`
+  - `pred: 'bin blue in d three now'`
+  *(Short, visually similar sounds like `at`/`in` and `c`/`d` account for most remaining errors on unseen speakers.)*
+- **Reference comparison (unseen-speaker GRID):** With greedy decoding only (no language model), validation **6.2% CER / 15.7% WER** sits in line with the LipNet paper's `Baseline-NoLM` unseen-speaker benchmark (6.7% CER / 13.6% WER; full LipNet with beam search + LM reached 6.4% CER / 11.4% WER).
+- **Overfitting protection:** Validation loss drifted past `0.30` in Epochs 27–28 while train loss dropped to `0.0712`, confirming convergence around Epoch 21. `models/best.pt` automatically retained Epoch 21 based on `(CER, val_loss)`.
+
+---
+
+## Environment Setup
+
+Activate the project's CUDA-enabled Python virtual environment:
+
+```bash
+source ~/ml-env/bin/activate
+```
+
+Ensure `models/face_landmarker.task` is present for live webcam inference (newer MediaPipe releases use the Tasks API `FaceLandmarker` rather than the legacy `mp.solutions.face_mesh` module). If missing, download it with:
+
+```bash
+curl -L -o models/face_landmarker.task \
+  [https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+```
+
+---
+
+## Usage
+
+### 1. Training & Resuming
+
+To resume training from the best checkpoint with a lowered learning rate:
+
+```bash
+python -m src.training.train --resume models/best.pt --lr 3e-5 --epochs 28 --run-name full_grid_v1
+```
+
+### 2. Plot Training Curves
+
+Generate `outputs/logs/full_grid_v1/curves.png` (3-panel loss, CER/WER, and learning rate figure):
+
+```bash
+python -m src.training.plot_logs outputs/logs/full_grid_v1
+xdg-open outputs/logs/full_grid_v1/curves.png
+```
+
+> **Note:** Because Epoch 20 was run twice (once at `1e-4` and once resumed at `3e-5`), `curves.png` shows a small vertical step at Epoch 20. To produce a clean curve keeping only the latest entry per epoch:
+>
+> ```bash
+> python -c "import csv; rows=list(csv.DictReader(open('outputs/logs/full_grid_v1/metrics.csv'))); dedup={r['epoch']:r for r in rows}; w=csv.DictWriter(open('outputs/logs/full_grid_v1/metrics.csv','w',newline=''), fieldnames=rows[0].keys()); w.writeheader(); w.writerows(dedup.values())"
+> python -m src.training.plot_logs outputs/logs/full_grid_v1
+> ```
+
+### 3. Live Webcam Inference
+
+Run real-time lip reading using OpenCV and MediaPipe `FaceLandmarker`:
+
+```bash
+python -m src.inference.live_cam \
+  --checkpoint models/best.pt \
+  --task-model models/face_landmarker.task
+```
+
+#### Interactive Controls
+
+| Key | Action |
+| :---: | :--- |
+| **`R`** | Record a 3-second clip (resampled to `75` frames @ `25 FPS`) and run inference |
+| **`C`** | Toggle continuous rolling-window mode (`75`-frame buffer, inferred every `--stride` frames) |
+| **`Q`** | Quit and release the camera |
+
+Predictions appear simultaneously in the bottom **on-screen caption banner** (alongside a top-left preview of the exact `46 × 140` grayscale mouth crop fed to the model) and as **timestamped terminal logs** with inference latency:
+
+```text
+ (RECORD) bin white with y none soon  [428ms]
+ (RECORD) place gree with r tour soon  [8ms]
+```
+
+#### CLI Options (`live_cam.py`)
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--checkpoint` | `models/best.pt` | Path to trained model checkpoint |
+| `--config` | `configs/config.yaml` | Path to config YAML |
+| `--task-model` | `data/face_landmarker.task` | Path to MediaPipe `.task` file (pass `models/face_landmarker.task`) |
+| `--camera` | `0` | OpenCV camera index |
+| `--stride` | `15` | Frames between predictions in continuous mode |
+| `--record-sec` | `3.0` | Recording window length (seconds) for `R` mode |
+| `--pad` | `0.25` | Bounding-box padding ratio around outer lip landmarks |
+| `--mean` | `None` | Optional normalization mean (must match `dataset.py`) |
+| `--std` | `None` | Optional normalization std (must match `dataset.py`) |
+
+> **Runtime notes:**
+> - Always pass `--task-model models/face_landmarker.task`; omitting it or pointing to a missing path triggers a fallback to `mp.solutions.face_mesh`, which is unavailable in newer MediaPipe builds.
+> - On Wayland desktops, OpenCV may print a `Could not find the Qt platform plugin "wayland"` warning before falling back to X11/XWayland; this does not affect inference.
+> - If `characters` is not exposed under `data.characters` or top-level `characters` in `configs/config.yaml`, `live_cam.py` logs a warning and falls back to `'abcdefghijklmnopqrstuvwxyz '` (matching the trained vocabulary order).
+
+---
+
+## Known Limitations
+
+- **Closed-domain vocabulary (GRID only):** Although the 28-class CTC head can output arbitrary letter strings, the Bi-GRU learned GRID's 51-word, 6-slot template during training. Free conversational speech outside GRID is mapped to the closest-looking GRID phrase (e.g., `bin white with y none soon`).
+- **Greedy decoding artifacts:** Raw argmax CTC decoding does not enforce a dictionary or grammar, occasionally producing near-miss spellings (`gree` → `green`, `tour` → `four`, `none` → `nine`).
+- **Sensitivity to domain shift:** Lighting, camera angle, webcam frame rate, and crop padding differ from studio GRID videos and affect live accuracy.
+
+---
+
+## Next Steps
+
+1. **Final held-out test evaluation:** Run `src/training/evaluate.py` against `models/best.pt` on the untouched test split (`s32`, `s33`, `s34` — 3,000 clips) and record final test CER/WER here.
+2. **CTC beam search + language model decoding:** Add prefix beam search with a GRID grammar or character/word LM to reduce WER and eliminate typos like `gree`/`tour`/`none` without retraining.
+3. **Standalone video inference:** Implement `src/inference/predict.py` for offline `.mp4`/`.npy` file prediction using the shared `build_model` / `greedy_decode` helpers.
+4. **Config cleanup:** Ensure `configs/config.yaml` explicitly matches the `characters` key read by `live_cam.py` so no fallback warning is logged, and verify normalization/padding in `live_cam.py` matches `src/data/preprocess.py` and `src/data/dataset.py`.
+5. **Open-vocabulary extension (future):** General conversational lip reading requires much larger wild datasets (e.g., LRS2/LRS3) and pretrained audio-visual encoders rather than training from scratch on GRID.
