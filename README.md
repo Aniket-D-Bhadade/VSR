@@ -8,7 +8,8 @@ Designed and trained locally on a **4 GB VRAM laptop GPU (NVIDIA GeForce RTX 305
 
 ## Key Highlights
 
-- **Peak validation accuracy (Epoch 21, `models/best.pt`):** `CER = 0.062` (6.2%), `WER = 0.157` (15.7%), `val_loss = 0.2394` on unseen speakers (`s30`, `s31`) using greedy decoding (no language model).
+- **Held-out test accuracy (3,000 unseen clips — `s32`, `s33`, `s34`):** `CER = 8.08%`, `WER = 18.78%`, `Exact sentence match = 26.13%` (`784/3000`), `loss = 0.3389` using greedy decoding (no language model), completing in **18.2s** (**~6.1 ms/clip**).
+- **Peak validation accuracy (Epoch 21, `models/best.pt`):** `CER = 6.17%` (`0.0617`), `WER = 15.71%` (`0.1571`), `val_loss = 0.2394` on unseen speakers (`s30`, `s31`).
 - **Compact model & footprint:** `4,274,940` parameters, `~465 MB` steady-state training VRAM (`~738 MB` peak), `~275s` (~4.6 min) per epoch on an RTX 3050 (4 GB).
 - **Real-time webcam inference:** `src/inference/live_cam.py` runs MediaPipe `FaceLandmarker` mouth cropping, FPS/length resampling, and GPU inference in **~8 ms per clip** (after initial CUDA warmup) with both on-screen HUD captions and timestamped terminal logs.
 
@@ -32,7 +33,9 @@ VSR/
 │       └── full_grid_v1/
 │           ├── metrics.csv         # Per-epoch loss, CER, WER, LR, timing, VRAM
 │           ├── predictions.jsonl   # Logged validation sample transcripts
-│           └── curves.png          # 3-panel training curve plot
+│           ├── curves.png          # 3-panel training curve plot
+│           ├── test_metrics.json   # Held-out test metrics (per-speaker & overall)
+│           └── test_predictions.jsonl # All 3,000 test predictions & edit counts
 ├── src/
 │   ├── data/
 │   │   ├── dataset.py              # Dataset loader and manifest splitting
@@ -43,7 +46,7 @@ VSR/
 │   ├── models/
 │   │   └── architecture.py         # LipNet 3D-CNN + Bi-GRU & build_model(cfg)
 │   ├── training/
-│   │   ├── evaluate.py             # Evaluation script for held-out test set
+│   │   ├── evaluate.py             # Per-speaker & overall val/test evaluation
 │   │   ├── loss.py                 # CTC loss, text/ID helpers, greedy_decode
 │   │   ├── plot_logs.py            # Headless matplotlib curve generator
 │   │   └── train.py                # AMP training loop, checkpointing, logging
@@ -68,7 +71,7 @@ All 33 available speakers (`s1`–`s34`, excluding `s21`) are preprocessed into 
 | :--- | :--- | :---: | :--- |
 | **Train** | 28 speakers | 27,980 | Used for training |
 | **Validation** | `s30`, `s31` | 2,000 | Used for checkpoint selection (`models/best.pt`) |
-| **Test** | `s32`, `s33`, `s34` | 3,000 | Untouched held-out benchmark (evaluation pending) |
+| **Test** | `s32`, `s33`, `s34` | 3,000 | Evaluated (`outputs/logs/full_grid_v1/test_metrics.json`) |
 | **Total** | 33 speakers | **32,980** | Verified in `manifest.json` |
 
 ### GRID Grammar (51 Unique Words)
@@ -123,8 +126,54 @@ Every GRID utterance follows a fixed 6-slot template:
   - `ref : 'bin blue at c three now'`
   - `pred: 'bin blue in d three now'`
   *(Short, visually similar sounds like `at`/`in` and `c`/`d` account for most remaining errors on unseen speakers.)*
-- **Reference comparison (unseen-speaker GRID):** With greedy decoding only (no language model), validation **6.2% CER / 15.7% WER** sits in line with the LipNet paper's `Baseline-NoLM` unseen-speaker benchmark (6.7% CER / 13.6% WER; full LipNet with beam search + LM reached 6.4% CER / 11.4% WER).
+- **Reference comparison (unseen-speaker GRID):** With greedy decoding only (no language model), validation **6.17% CER / 15.71% WER** sits in line with the LipNet paper's `Baseline-NoLM` unseen-speaker benchmark (6.7% CER / 13.6% WER; full LipNet with beam search + LM reached 6.4% CER / 11.4% WER; hearing-impaired human baseline: 47.7% WER).
 - **Overfitting protection:** Validation loss drifted past `0.30` in Epochs 27–28 while train loss dropped to `0.0712`, confirming convergence around Epoch 21. `models/best.pt` automatically retained Epoch 21 based on `(CER, val_loss)`.
+
+---
+
+## Held-Out Test Evaluation (`s32`, `s33`, `s34`)
+
+Final evaluation of **`models/best.pt` (Epoch 21)** on the untouched 3,000-clip speaker-disjoint test split using pure greedy decoding (no language model or grammar constraint):
+
+| Split / Speaker | Clips | Loss | CER | WER | Exact Sentence Match | Eval Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Validation (`s30`, `s31`)** | 2,000 | `0.2394` | `6.17%` | `15.71%` | — | — |
+| **Test — `s32`** | 1,000 | `0.3334` | `7.01%` | `15.78%` | `30.20%` (`302/1000`) | 6.5s |
+| **Test — `s33`** | 1,000 | `0.4365` | `10.43%` | `23.53%` | `16.50%` (`165/1000`) | 5.9s |
+| **Test — `s34`** | 1,000 | `0.2468` | `6.79%` | `17.02%` | `31.70%` (`317/1000`) | 5.8s |
+| **Test — Overall** | **3,000** | **`0.3389`** | **`8.08%`** | **`18.78%`** | **`26.13%` (`784/3000`)** | **18.2s** |
+
+- **Throughput:** **~6.1 ms/clip** on CUDA across all 3,000 test clips.
+- **Per-speaker generalization:** `s32` (`15.78%` WER) and `s34` (`17.02%` WER) closely track validation (`15.71%` WER). Most of the gap between val and test comes from **`s33`** (`23.53%` WER, `0.4365` loss), which is typical when one unseen speaker has faster pace, softer articulation, or different framing/lighting.
+- **Exact sentence match:** At `81.22%` word accuracy across 6 independent word slots per sentence, $0.8122^6 \approx 28.7\%$, closely matching the observed `26.13%`.
+- **Saved outputs:** `outputs/logs/full_grid_v1/test_metrics.json` and `outputs/logs/full_grid_v1/test_predictions.jsonl`.
+
+### Sample Test Predictions
+
+**Exact matches (first 5 in evaluation order):**
+```text
+[s32] 'bin blue by j one please'
+[s32] 'bin blue by j two again'
+[s32] 'bin blue by j zero soon'
+[s32] 'bin blue by p three now'
+[s32] 'bin blue by p four soon'
+```
+
+**Hardest errors (highest character edit distance):**
+```text
+[s34] ref : 'place white by g seven now'
+      pred: 'lay red an i nhrne now'        (char_edits=16, word_edits=5)
+[s33] ref : 'place blue in l three soon'
+      pred: 'slay gheed at i wo soon'       (char_edits=15, word_edits=5)
+[s34] ref : 'place white at g three now'
+      pred: 'sety green it i tine now'      (char_edits=15, word_edits=5)
+[s34] ref : 'set white with m zero soon'
+      pred: 'place red wit v four soon'     (char_edits=15, word_edits=5)
+[s34] ref : 'set white with s five please'
+      pred: 'lay greed in i none please'    (char_edits=15, word_edits=5)
+```
+
+*(Notice the greedy CTC non-word artifacts—`nhrne`, `gheed`, `greed`, `sety`, `tine`, `wit`, `wo`—indicating significant headroom from adding CTC beam search with a GRID grammar/language model without retraining.)*
 
 ---
 
@@ -171,7 +220,17 @@ xdg-open outputs/logs/full_grid_v1/curves.png
 > python -m src.training.plot_logs outputs/logs/full_grid_v1
 > ```
 
-### 3. Live Webcam Inference
+### 3. Held-Out Test Evaluation
+
+Evaluate `models/best.pt` on the unseen test speakers (`s32`, `s33`, `s34`) and write per-speaker/overall metrics and predictions to `outputs/logs/full_grid_v1/`:
+
+```bash
+python -m src.training.evaluate --checkpoint models/best.pt --split test
+```
+
+*(Pass `--split val` to verify against `s30`/`s31`, `--out-dir` to change the output path, `--num-samples` to adjust printed examples, or `--config` for an alternate config file.)*
+
+### 4. Live Webcam Inference
 
 Run real-time lip reading using OpenCV and MediaPipe `FaceLandmarker`:
 
@@ -220,15 +279,15 @@ Predictions appear simultaneously in the bottom **on-screen caption banner** (al
 ## Known Limitations
 
 - **Closed-domain vocabulary (GRID only):** Although the 28-class CTC head can output arbitrary letter strings, the Bi-GRU learned GRID's 51-word, 6-slot template during training. Free conversational speech outside GRID is mapped to the closest-looking GRID phrase (e.g., `bin white with y none soon`).
-- **Greedy decoding artifacts:** Raw argmax CTC decoding does not enforce a dictionary or grammar, occasionally producing near-miss spellings (`gree` → `green`, `tour` → `four`, `none` → `nine`).
+- **Greedy decoding artifacts:** Raw argmax CTC decoding does not enforce a dictionary or grammar, occasionally producing near-miss spellings (`gree` → `green`, `tour` → `four`, `none` → `nine`, or test artifacts like `gheed`/`nhrne`/`wit`).
 - **Sensitivity to domain shift:** Lighting, camera angle, webcam frame rate, and crop padding differ from studio GRID videos and affect live accuracy.
 
 ---
 
 ## Next Steps
 
-1. **Final held-out test evaluation:** Run `src/training/evaluate.py` against `models/best.pt` on the untouched test split (`s32`, `s33`, `s34` — 3,000 clips) and record final test CER/WER here.
-2. **CTC beam search + language model decoding:** Add prefix beam search with a GRID grammar or character/word LM to reduce WER and eliminate typos like `gree`/`tour`/`none` without retraining.
+1. **CTC beam search + language model decoding:** Add prefix beam search with a GRID grammar or character/word LM to eliminate non-word typos (`gheed`/`nhrne`/`gree`/`tour`/`none`) and lower WER without retraining.
+2. **Error diagnostics:** Inspect per-slot error rates and viseme confusions across `outputs/logs/full_grid_v1/test_predictions.jsonl` (especially for outlier speaker `s33`).
 3. **Standalone video inference:** Implement `src/inference/predict.py` for offline `.mp4`/`.npy` file prediction using the shared `build_model` / `greedy_decode` helpers.
-4. **Config cleanup:** Ensure `configs/config.yaml` explicitly matches the `characters` key read by `live_cam.py` so no fallback warning is logged, and verify normalization/padding in `live_cam.py` matches `src/data/preprocess.py` and `src/data/dataset.py`.
+4. **Config cleanup:** Ensure `configs/config.yaml` explicitly matches the `characters` key read by `live_cam.py` and `evaluate.py` so no fallback warning is logged, and verify normalization/padding in `live_cam.py` matches `src/data/preprocess.py` and `src/data/dataset.py`.
 5. **Open-vocabulary extension (future):** General conversational lip reading requires much larger wild datasets (e.g., LRS2/LRS3) and pretrained audio-visual encoders rather than training from scratch on GRID.
